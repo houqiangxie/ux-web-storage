@@ -1,3 +1,4 @@
+import { scheduleNestedWrite } from '@/cache'
 import { activeEffect, enableTracking, pauseTracking, proxyMap } from '@/shared'
 import { hasChanged, hasOwn, isArray, isIntegerKey } from '@/utils'
 import { emit } from '@/extends/watch'
@@ -47,7 +48,7 @@ function get(
   return Reflect.get(target, property, receiver)
 }
 
-function setStorageValue(
+function flushStorageValue(
   value: object,
 ) {
   pauseTracking()
@@ -58,6 +59,13 @@ function setStorageValue(
     activeEffect.proxy[activeEffect.key] = value
 
   enableTracking()
+}
+
+function setStorageValue(
+  value: object,
+) {
+  const { storage, key } = activeEffect
+  scheduleNestedWrite(storage, key, () => flushStorageValue(value))
 }
 
 function set(

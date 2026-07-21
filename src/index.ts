@@ -1,6 +1,7 @@
 import { emit } from '@/extends/watch'
+import { invalidateCache } from '@/cache'
 import { decode } from '@/proxy/transform'
-import { createProxyStorage } from '@/proxy/storage'
+import { createProxyStorage, purgeExpiredStorage } from '@/proxy/storage'
 import { deleteFunc, getPrefix, proxyMap } from '@/shared'
 import { isObject } from '@/utils'
 import type { StorageValue } from '@/types'
@@ -10,8 +11,14 @@ export const local: any = createProxyStorage(localStorage)
 export const session: any = createProxyStorage(sessionStorage)
 
 if (typeof window !== 'undefined') {
+  purgeExpiredStorage(localStorage)
+  purgeExpiredStorage(sessionStorage)
+
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key && e.key.startsWith(getPrefix())) {
+      const property = e.key.slice(getPrefix().length)
+      invalidateCache(localStorage, property)
+
       let newValue: StorageValue = e.newValue
       let oldValue: StorageValue = e.oldValue
       if (e.newValue) {
@@ -25,7 +32,7 @@ if (typeof window !== 'undefined') {
           oldValue = proxyMap.get(oldValue) || oldValue
       }
 
-      emit(localStorage, e.key.slice(getPrefix().length), newValue, oldValue)
+      emit(localStorage, property, newValue, oldValue)
     }
   })
 }

@@ -1,3 +1,9 @@
+import {
+  getCachedDecode,
+  invalidateAllCache,
+  invalidateCache,
+  setCachedDecode,
+} from '@/cache'
 import { getExpires, removeExpires, setExpires } from '@/extends/expires'
 import { activeEffect, deleteFunc, getPrefix, getShouldTrack, proxyMap } from '@/shared'
 import { hasChanged, hasOwn, isObject, propertyIsInPrototype, transformJSON } from '@/utils'
@@ -5,6 +11,16 @@ import { emit, off, on, once } from '@/extends/watch'
 import type { StorageLike } from '@/types'
 import { decode, encode } from '@/proxy/transform'
 import { setDisposable } from '@/extends/disposable'
+
+function readDecoded(
+  target: Record<string, any>,
+  property: string,
+  raw: string,
+) {
+  const key = `${getPrefix()}${property}`
+  return getCachedDecode(target, property, raw, r =>
+    decode(r, deleteFunc(target, key)))
+}
 
 function baseSetter(
   target: Record<string, any>,
@@ -14,11 +30,18 @@ function baseSetter(
   receiver: any,
 ) {
   const key = `${getPrefix()}${property}`
-  const decodeOldValue = decode(target[key], deleteFunc(target, key))
-  const oldValue = proxyMap.get(decodeOldValue) || decodeOldValue
+  const rawOld = target[key]
+  let oldValue: any
+  if (rawOld && hasOwn(target, key)) {
+    oldValue = readDecoded(target, property, rawOld)
+    oldValue = proxyMap.get(oldValue) || oldValue
+  }
   const result = Reflect.set(target, key, encodeValue, receiver)
-  if (result && hasChanged(value, oldValue) && getShouldTrack())
-    emit(target, property, value, oldValue)
+  if (result) {
+    setCachedDecode(target, property, encodeValue, value)
+    if (hasChanged(value, oldValue) && getShouldTrack())
+      emit(target, property, value, oldValue)
+  }
 
   return result
 }
@@ -29,9 +52,11 @@ function createInstrumentations(
 ) {
   const instrumentations: Record<string, Function> = {};
 
-  (['clear', 'key'] as const).forEach((key) => {
-    instrumentations[key] = target[key].bind(target)
-  })
+  instrumentations.key = target.key.bind(target)
+  instrumentations.clear = function () {
+    invalidateAllCache(target)
+    return target.clear.call(target)
+  }
 
   const methods: Record<string, Function> = {
     removeItem: deleteProperty,
@@ -92,7 +117,7 @@ function get(
   if (!value)
     return value
 
-  return decode(value, deleteFunc(target, key))
+  return readDecoded(target, property, value)
 }
 
 function set(
@@ -118,11 +143,16 @@ function deleteProperty(
 ) {
   const key = `${getPrefix()}${property}`
   const hadKey = hasOwn(target, key)
-  const decodeOldValue = decode(target[key], deleteFunc(target, key))
-  const oldValue = proxyMap.get(decodeOldValue) || decodeOldValue
+  let oldValue: any
+  if (hadKey && target[key]) {
+    oldValue = readDecoded(target, property, target[key])
+    oldValue = proxyMap.get(oldValue) || oldValue
+  }
   const result = Reflect.deleteProperty(target, key)
-  if (result && hadKey)
+  if (result && hadKey) {
+    invalidateCache(target, property)
     emit(target, property, undefined, oldValue)
+  }
 
   return result
 }
@@ -133,8 +163,9 @@ function setItem(
   value: any,
   ...args: any[]
 ) {
-  args.forEach(arg => {
-    if (arg.expires) arg.expires += Date.now()
+  args.forEach((arg) => {
+    if (arg.expires)
+      arg.expires += Date.now()
   })
   return baseSetter(target, property, value, encode(value, args.at(-2)), args.at(-1))
 }
@@ -164,4 +195,19 @@ export function createProxyStorage(storage: StorageLike) {
   })
 
   return proxy
+}
+
+export function purgeExpiredStorage(storage: Storage) {
+  const prefix = getPrefix()
+  const keys: string[] = []
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (key && key.startsWith(prefix))
+      keys.push(key)
+  }
+  keys.forEach((key) => {
+    const raw = storage.getItem(key)
+    if (raw)
+      decode(raw, deleteFunc(storage, key))
+  })
 }

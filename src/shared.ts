@@ -1,4 +1,5 @@
 import type { ActiveEffect } from '@/types'
+import { invalidateCache } from '@/cache'
 
 let prefix = ''
 export function setPrefix(str: string) {
@@ -29,5 +30,6 @@ export function deleteFunc(
 ) {
   return function () {
     delete target[key]
+    invalidateCache(target, key.slice(getPrefix().length))
   }
 }
