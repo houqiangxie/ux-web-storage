@@ -5,6 +5,7 @@ import { createProxyStorage, purgeExpiredStorage } from '@/proxy/storage'
 import { deleteFunc, getPrefix, proxyMap } from '@/shared'
 import { isObject } from '@/utils'
 import type { StorageValue } from '@/types'
+
 export { setPrefix } from './shared'
 export * as db from '@/proxy/db'
 export const local: any = createProxyStorage(localStorage)

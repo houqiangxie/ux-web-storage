@@ -12,13 +12,13 @@ npm i ux-web-storage
 ## 快速开始
 
 ```js
-import { local, session, db, setPrefix } from 'ux-web-storage'
+import { db, local, session, setPrefix } from 'ux-web-storage'
 
 // 可选：设置 key 前缀，避免和其他库冲突
 setPrefix('my-app')
 
 local.user = { name: 'Tom' }
-local.user.name = 'Jerry'   // 嵌套修改自动同步
+local.user.name = 'Jerry' // 嵌套修改自动同步
 
 session.token = 'abc'
 
@@ -45,7 +45,7 @@ local.test = undefined
 delete local.test
 
 local.test = { hello: 'world' }
-local.test.hello = 'world'   // 嵌套对象可直接改
+local.test.hello = 'world' // 嵌套对象可直接改
 
 local.test = ['a']
 local.test.push('b')
@@ -76,10 +76,10 @@ local.on('user', (newVal, oldVal) => {
 // 监听嵌套属性
 local.on('user.name', (newVal, oldVal) => {})
 
-local.once('token', fn)   // 只触发一次
-local.off('token', fn)    // 取消订阅
-local.off('token')        // 取消该 key 所有订阅
-local.off()               // 取消所有订阅
+local.once('token', fn) // 只触发一次
+local.off('token', fn) // 取消订阅
+local.off('token') // 取消该 key 所有订阅
+local.off() // 取消所有订阅
 ```
 
 ### 过期时间
@@ -90,7 +90,7 @@ local.setItem('token', 'xxx', { expires: 10000 })
 
 // 或
 local.setExpires('token', 10000)
-local.getExpires('token')   // => Date
+local.getExpires('token') // => Date
 local.removeExpires('token')
 ```
 
@@ -101,13 +101,13 @@ local.removeExpires('token')
 ```js
 local.setItem('code', '123456', { disposable: true })
 
-local.code   // '123456'
-local.code   // undefined（第二次读自动删除）
+local.code // '123456'
+local.code // undefined（第二次读自动删除）
 ```
 
 ### 跨标签页同步
 
-`local` 支持浏览器 `storage` 事件，其他标签页修改后会触发 `local.on` 回调。`session` 仅在当前标签页有效。
+`local` 通过浏览器 `storage` 事件同步，其他标签页修改后会触发 `local.on` 回调。`session` 仅在当前标签页有效。
 
 ---
 
@@ -133,7 +133,7 @@ import { db } from 'ux-web-storage'
 db.configureDefaultStore('my-app', 'main')
 
 await db.set('uid', 1)
-await db.set('token', 'abc', 60000)   // 第三参数：过期毫秒数
+await db.set('token', 'abc', 60000) // 第三参数：过期毫秒数
 
 const uid = await db.get('uid')
 const list = await db.getMany(['uid', 'token'])
@@ -170,9 +170,9 @@ await db.setMany([
 ], 60000)
 
 // update：第三参数可选
-await db.update('uid', old => (old ?? 0) + 1)           // 只改值，保留原过期时间
-await db.update('token', old => old, 60000)            // 改值并重置过期时间
-await db.update('token', old => old, 0)                // 改值并清除过期（永不过期）
+await db.update('uid', old => (old ?? 0) + 1) // 只改值，保留原过期时间
+await db.update('token', old => old, 60000) // 改值并重置过期时间
+await db.update('token', old => old, 0) // 改值并清除过期（永不过期）
 
 // 过期后 get 返回 undefined，并自动删除
 const token = await db.get('token')
@@ -216,6 +216,12 @@ await users.set('token', 'abc', 1000)
 - `update` 不传过期参数时 **不会** 改变过期时间，只更新业务值
 - 过期仍是 **惰性清理**：到点后不会自动触发，需读取时才清理并通知 `null`
 
+### 跨标签页同步
+
+`db` 通过 `BroadcastChannel` 同步变更通知：其他标签页 `set` / `del` / `clear` 等写操作后，本页的 `db.on` / 实例 `.on()` 会触发。接收方从 IndexedDB 读取最新值后再回调，消息体只含 `{ dbName, storeName, key, action }`，不传大对象。
+
+`local` 见上文「跨标签页同步」；`session` 仅在当前标签页有效。
+
 ### 多 store：`registerDb` + `useDb`
 
 #### 方式 1：`getDb()` — 推荐
@@ -240,7 +246,7 @@ db.registerDb('users', 'my-app', 'users')
 db.registerDb('cache', 'my-app', 'cache')
 
 // 任意模块
-const users = db.useDb('users')   // 同步，不需要 await
+const users = db.useDb('users') // 同步，不需要 await
 
 await users.set('uid', 1)
 const uid = await users.get('uid')

@@ -1,20 +1,20 @@
 // mediator.ts
 export interface MediatorProps {
-  uuid?: number;
-  publish?: (topic: string, ...args: unknown[]) => void;
-  subscribe?: (topic: string, callback: (...args: unknown[]) => void) => void;
-  unsubscribe?: (topic: string, callback?: (...args: unknown[]) => void) => void;
+  uuid?: number
+  publish?: (topic: string, ...args: unknown[]) => void
+  subscribe?: (topic: string, callback: (...args: unknown[]) => void) => void
+  unsubscribe?: (topic: string, callback?: (...args: unknown[]) => void) => void
 }
 
 const mediator = (function () {
-  let topics: Record<string, { callback: (...args: unknown[]) => void; uuid: number }[]> = {}
-  let uuid = 0;
+  const topics: Record<string, { callback: (...args: unknown[]) => void; uuid: number }[]> = {}
+  let uuid = 0
 
   function subscribe(topic: string, callback: (...args: unknown[]) => void) {
-    uuid++;
+    uuid++
     topics[topic] = topics[topic]
       ? [...topics[topic], { callback, uuid }]
-      : [{ callback, uuid }];
+      : [{ callback, uuid }]
   }
 
   function unsubscribe(topic: string, callback?: (...args: unknown[]) => void) {
@@ -32,19 +32,18 @@ const mediator = (function () {
   }
 
   function publish(topic: string, ...args: unknown[]) {
-    if (topics[topic]) {
-      topics[topic].forEach(item => item.callback(...args));
-    }
+    if (topics[topic])
+      topics[topic].forEach(item => item.callback(...args))
   }
   return {
-    install: function (obj: MediatorProps) {
-      obj.uuid = uuid;
-      obj.publish = publish;
-      obj.subscribe = subscribe;
-      obj.unsubscribe = unsubscribe;
-      return obj;
+    install(obj: MediatorProps) {
+      obj.uuid = uuid
+      obj.publish = publish
+      obj.subscribe = subscribe
+      obj.unsubscribe = unsubscribe
+      return obj
     },
-  };
-})();
+  }
+})()
 
-export default mediator;
+export default mediator

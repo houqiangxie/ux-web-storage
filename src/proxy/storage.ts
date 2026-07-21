@@ -50,7 +50,7 @@ function createInstrumentations(
   target: Record<string, any>,
   receiver: any,
 ) {
-  const instrumentations: Record<string, Function> = {};
+  const instrumentations: Record<string, Function> = {}
 
   instrumentations.key = target.key.bind(target)
   instrumentations.clear = function () {

@@ -1,6 +1,6 @@
 /*
- * @Descripttion: 
- * @version: 
+ * @Descripttion:
+ * @version:
  * @Author: houqiangxie
  * @Date: 2023-06-07 15:07:28
  * @LastEditors: houqiangxie
@@ -18,7 +18,8 @@ export function setExpires(
   receiver: any,
 ) {
   let time = formatTime(expires)
-  if(time)time+=Date.now()
+  if (time)
+    time += Date.now()
   if (time <= Date.now()) {
     delete receiver[property]
     return undefined

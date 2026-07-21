@@ -1,5 +1,6 @@
-
-import mediator, { MediatorProps } from '@/extends/mediator'
+import type { MediatorProps } from '@/extends/mediator'
+import mediator from '@/extends/mediator'
+import { type DbBroadcastMessage, broadcastDbChange, initDbBroadcast } from '@/extends/db-broadcast'
 
 const createMediator = () => mediator.install({})
 
@@ -81,27 +82,11 @@ export function promisifyRequest<T = undefined>(
   request: IDBRequest<T> | IDBTransaction,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    // @ts-ignore - file size hacks
+    // @ts-expect-error - file size hacks
     request.oncomplete = request.onsuccess = () => resolve(request.result)
-    // @ts-ignore - file size hacks
+    // @ts-expect-error - file size hacks
     request.onabort = request.onerror = () => reject(request.error)
   })
-}
-
-function createStore(dbName: string, storeName: string): UseStore {
-  const cacheKey = buildStoreKey(dbName, storeName)
-  const cached = storeRegistry.get(cacheKey)
-  if (cached)
-    return cached
-
-  const manager = getDbManager(dbName)
-  const useStore: UseStore = (txMode, callback) =>
-    manager.ensureStore(storeName).then(db =>
-      callback(db.transaction(storeName, txMode).objectStore(storeName)),
-    )
-
-  storeRegistry.set(cacheKey, useStore)
-  return useStore
 }
 
 type UseStore = <T>(
@@ -110,6 +95,8 @@ type UseStore = <T>(
 ) => Promise<T>
 
 interface DbContext {
+  dbName: string
+  storeName: string
   store: UseStore
   events: MediatorProps
 }
@@ -134,16 +121,33 @@ export interface DbInstance {
   off: (key: string, callback?: (...args: unknown[]) => void) => void
 }
 
-let defaultContext: DbContext | undefined
-let defaultDbConfig = { dbName: 'indexdb-store', storeName: 'indexdb' }
-
-const dbInstanceRegistry = new Map<string, DbInstance>()
-const namedDbRegistry = new Map<string, DbInstance>()
-const storeRegistry = new Map<string, UseStore>()
-
 function buildStoreKey(dbName: string, storeName: string) {
   return `${dbName}\0${storeName}`
 }
+
+const dbInstanceRegistry = new Map<string, DbInstance>()
+const dbContextRegistry = new Map<string, DbContext>()
+const namedDbRegistry = new Map<string, DbInstance>()
+const storeRegistry = new Map<string, UseStore>()
+
+function createStore(dbName: string, storeName: string): UseStore {
+  const cacheKey = buildStoreKey(dbName, storeName)
+  const cached = storeRegistry.get(cacheKey)
+  if (cached)
+    return cached
+
+  const manager = getDbManager(dbName)
+  const useStore: UseStore = (txMode, callback) =>
+    manager.ensureStore(storeName).then(db =>
+      callback(db.transaction(storeName, txMode).objectStore(storeName)),
+    )
+
+  storeRegistry.set(cacheKey, useStore)
+  return useStore
+}
+
+let defaultContext: DbContext | undefined
+let defaultDbConfig = { dbName: 'indexdb-store', storeName: 'indexdb' }
 
 function buildDbKey(dbName: string, storeName: string) {
   return `${dbName}\0${storeName}`
@@ -153,23 +157,19 @@ function isDefaultDbConfig(dbName: string, storeName: string) {
   return dbName === defaultDbConfig.dbName && storeName === defaultDbConfig.storeName
 }
 
-function registerDbInstance(
-  dbName: string,
-  storeName: string,
-  store: UseStore,
-  events: MediatorProps,
-) {
-  const cacheKey = buildDbKey(dbName, storeName)
+function registerDbContext(ctx: DbContext) {
+  const cacheKey = buildDbKey(ctx.dbName, ctx.storeName)
+  dbContextRegistry.set(cacheKey, ctx)
   if (!dbInstanceRegistry.has(cacheKey))
-    dbInstanceRegistry.set(cacheKey, createDbContext(store, events))
+    dbInstanceRegistry.set(cacheKey, createDbContext(ctx))
 }
 
 function getDefaultContext(): DbContext {
   if (!defaultContext) {
     const { dbName, storeName } = defaultDbConfig
     const store = createStore(dbName, storeName)
-    defaultContext = { store, events: defaultEvents }
-    registerDbInstance(dbName, storeName, store, defaultEvents)
+    defaultContext = { dbName, storeName, store, events: defaultEvents }
+    registerDbContext(defaultContext)
   }
   return defaultContext
 }
@@ -194,8 +194,8 @@ export function configureDefaultStore(dbName: string, storeName: string) {
   }
   defaultDbConfig = { dbName, storeName }
   const store = createStore(dbName, storeName)
-  defaultContext = { store, events: defaultEvents }
-  registerDbInstance(dbName, storeName, store, defaultEvents)
+  defaultContext = { dbName, storeName, store, events: defaultEvents }
+  registerDbContext(defaultContext)
 }
 
 /**
@@ -210,7 +210,9 @@ export function getDb(dbName: string, storeName: string): DbInstance {
   if (!instance) {
     const store = createStore(dbName, storeName)
     const events = isDefaultDbConfig(dbName, storeName) ? defaultEvents : createMediator()
-    instance = createDbContext(store, events)
+    const ctx: DbContext = { dbName, storeName, store, events }
+    dbContextRegistry.set(cacheKey, ctx)
+    instance = createDbContext(ctx)
     dbInstanceRegistry.set(cacheKey, instance)
   }
   return instance
@@ -256,21 +258,21 @@ export function useDb(name: string): DbInstance {
   return instance
 }
 
-function createDbContext(store: UseStore, events: MediatorProps): DbInstance {
+function createDbContext(ctx: DbContext): DbInstance {
   return {
-    get: (key) => getWithContext(key, store, events),
-    set: (key, value, expire) => setWithContext(key, value, expire, store, events),
-    setMany: (entries, expire) => setManyWithContext(entries, expire, store, events),
-    getMany: keys => getManyWithContext(keys, store, events),
-    update: (key, updater, expire) => updateWithContext(key, updater, expire, store, events),
-    del: key => delWithContext(key, store, events),
-    delMany: keys => delManyWithContext(keys, store, events),
-    clear: () => clearWithContext(store, events),
-    keys: () => keysWithContext(store),
-    values: () => valuesWithContext(store, events),
-    entries: () => entriesWithContext(store, events),
-    on: (key, callback = () => {}) => events.subscribe?.(key, callback),
-    off: (key, callback) => events.unsubscribe?.(key, callback),
+    get: key => getWithContext(key, ctx),
+    set: (key, value, expire) => setWithContext(key, value, expire, ctx),
+    setMany: (entries, expire) => setManyWithContext(entries, expire, ctx),
+    getMany: keys => getManyWithContext(keys, ctx),
+    update: (key, updater, expire) => updateWithContext(key, updater, expire, ctx),
+    del: key => delWithContext(key, ctx),
+    delMany: keys => delManyWithContext(keys, ctx),
+    clear: () => clearWithContext(ctx),
+    keys: () => keysWithContext(ctx.store),
+    values: () => valuesWithContext(ctx),
+    entries: () => entriesWithContext(ctx),
+    on: (key, callback = () => {}) => ctx.events.subscribe?.(key, callback),
+    off: (key, callback) => ctx.events.unsubscribe?.(key, callback),
   }
 }
 
@@ -300,35 +302,75 @@ function wrapStoredValue(
   return { expire: expireAt, value: data }
 }
 
+interface PublishOptions {
+  broadcast?: boolean
+}
+
 async function resolveRecord(
   key: IDBValidKey,
   record: StoredRecord | undefined,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ) {
   const parsed = parseStoredRecord(record)
   if (parsed.expired)
-    delWithContext(key, store, events).catch(() => {})
+    delWithContext(key, ctx).catch(() => {})
 
   return parsed.value
 }
 
-function publishAfterWrite(events: MediatorProps, key: IDBValidKey, value: any) {
-  events.publish?.(String(key), value)
+function publishAfterWrite(
+  ctx: DbContext,
+  key: IDBValidKey,
+  value: any,
+  options?: PublishOptions,
+) {
+  ctx.events.publish?.(String(key), value)
+  if (options?.broadcast === false)
+    return
+  broadcastDbChange({
+    dbName: ctx.dbName,
+    storeName: ctx.storeName,
+    key: String(key),
+    action: 'set',
+  })
 }
 
-function publishDelete(events: MediatorProps, key: IDBValidKey) {
-  events.publish?.(String(key), null)
+function publishDelete(
+  ctx: DbContext,
+  key: IDBValidKey,
+  options?: PublishOptions,
+) {
+  ctx.events.publish?.(String(key), null)
+  if (options?.broadcast === false)
+    return
+  broadcastDbChange({
+    dbName: ctx.dbName,
+    storeName: ctx.storeName,
+    key: String(key),
+    action: 'del',
+  })
+}
+
+async function readStoredValue(
+  key: IDBValidKey,
+  ctx: DbContext,
+): Promise<any | undefined> {
+  return ctx.store('readonly', async (objectStore) => {
+    const record = await promisifyRequest(objectStore.get(key)) as StoredRecord | undefined
+    const parsed = parseStoredRecord(record)
+    if (parsed.expired)
+      return undefined
+    return parsed.value ?? undefined
+  })
 }
 
 async function getWithContext<T = any>(
   key: IDBValidKey,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<T | undefined> {
-  return store('readonly', async (objectStore) => {
+  return ctx.store('readonly', async (objectStore) => {
     const record = await promisifyRequest(objectStore.get(key)) as StoredRecord | undefined
-    const value = await resolveRecord(key, record, store, events)
+    const value = await resolveRecord(key, record, ctx)
     return value ?? undefined
   })
 }
@@ -337,13 +379,12 @@ function setWithContext(
   key: IDBValidKey,
   value: any,
   expire: number | undefined,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<void> {
-  return store('readwrite', (objectStore) => {
+  return ctx.store('readwrite', (objectStore) => {
     objectStore.put(wrapStoredValue(value, expire), key)
     return promisifyRequest(objectStore.transaction).then(() => {
-      publishAfterWrite(events, key, value)
+      publishAfterWrite(ctx, key, value)
     })
   })
 }
@@ -351,10 +392,9 @@ function setWithContext(
 function setManyWithContext(
   entries: [IDBValidKey, any][],
   expire: number | undefined,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<void> {
-  return store('readwrite', (objectStore) => {
+  return ctx.store('readwrite', (objectStore) => {
     const expireAt = expire !== undefined
       ? (expire > 0 ? expire + Date.now() : null)
       : null
@@ -363,21 +403,20 @@ function setManyWithContext(
       objectStore.put({ expire: expireAt, value: entry[1] }, entry[0])
     })
     return promisifyRequest(objectStore.transaction).then(() => {
-      entries.forEach(([entryKey, entryValue]) => publishAfterWrite(events, entryKey, entryValue))
+      entries.forEach(([entryKey, entryValue]) => publishAfterWrite(ctx, entryKey, entryValue))
     })
   })
 }
 
 function getManyWithContext<T = any>(
   keys: IDBValidKey[],
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<T[]> {
-  return store('readonly', objectStore =>
+  return ctx.store('readonly', objectStore =>
     Promise.all(
       keys.map(async (entryKey) => {
         const record = await promisifyRequest(objectStore.get(entryKey)) as StoredRecord | undefined
-        return resolveRecord(entryKey, record, store, events)
+        return resolveRecord(entryKey, record, ctx)
       }),
     ),
   )
@@ -387,10 +426,9 @@ function updateWithContext<T = any>(
   key: IDBValidKey,
   updater: (oldValue: T | undefined) => T,
   expire: number | undefined,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<void> {
-  return store(
+  return ctx.store(
     'readwrite',
     objectStore =>
       new Promise((resolve, reject) => {
@@ -402,7 +440,7 @@ function updateWithContext<T = any>(
             const newValue = updater(oldValue)
             objectStore.put(wrapStoredValue(newValue, expire, record), key)
             resolve(promisifyRequest(objectStore.transaction).then(() => {
-              publishAfterWrite(events, key, newValue)
+              publishAfterWrite(ctx, key, newValue)
             }))
           }
           catch (err) {
@@ -415,26 +453,25 @@ function updateWithContext<T = any>(
 
 function delWithContext(
   key: IDBValidKey,
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
+  options?: PublishOptions,
 ): Promise<void> {
-  return store('readwrite', (objectStore) => {
+  return ctx.store('readwrite', (objectStore) => {
     objectStore.delete(key)
     return promisifyRequest(objectStore.transaction).then(() => {
-      publishDelete(events, key)
+      publishDelete(ctx, key, options)
     })
   })
 }
 
 function delManyWithContext(
   keys: IDBValidKey[],
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<void> {
-  return store('readwrite', (objectStore) => {
+  return ctx.store('readwrite', (objectStore) => {
     keys.forEach(entryKey => objectStore.delete(entryKey))
     return promisifyRequest(objectStore.transaction).then(() => {
-      keys.forEach(entryKey => publishDelete(events, entryKey))
+      keys.forEach(entryKey => publishDelete(ctx, entryKey))
     })
   })
 }
@@ -461,12 +498,12 @@ async function collectStoreKeys<KeyType extends IDBValidKey>(
   return items
 }
 
-function clearWithContext(store: UseStore, events: MediatorProps): Promise<void> {
-  return store('readwrite', async (objectStore) => {
+function clearWithContext(ctx: DbContext): Promise<void> {
+  return ctx.store('readwrite', async (objectStore) => {
     const storeKeys = await collectStoreKeys(objectStore)
     objectStore.clear()
     await promisifyRequest(objectStore.transaction)
-    storeKeys.forEach(entryKey => publishDelete(events, entryKey))
+    storeKeys.forEach(entryKey => publishDelete(ctx, entryKey))
   })
 }
 
@@ -492,8 +529,8 @@ function keysWithContext<KeyType extends IDBValidKey>(store: UseStore): Promise<
   return store('readonly', objectStore => collectStoreKeys<KeyType>(objectStore))
 }
 
-function valuesWithContext<T = any>(store: UseStore, events: MediatorProps): Promise<T[]> {
-  return store('readwrite', async (objectStore) => {
+function valuesWithContext<T = any>(ctx: DbContext): Promise<T[]> {
+  return ctx.store('readwrite', async (objectStore) => {
     const expiredKeys: IDBValidKey[] = []
 
     if (objectStore.getAll && objectStore.getAllKeys) {
@@ -515,7 +552,7 @@ function valuesWithContext<T = any>(store: UseStore, events: MediatorProps): Pro
       }
 
       await promisifyRequest(objectStore.transaction)
-      expiredKeys.forEach(key => publishDelete(events, key))
+      expiredKeys.forEach(key => publishDelete(ctx, key))
       return valuesResult
     }
 
@@ -531,16 +568,15 @@ function valuesWithContext<T = any>(store: UseStore, events: MediatorProps): Pro
       }
     })
     await promisifyRequest(objectStore.transaction)
-    expiredKeys.forEach(key => publishDelete(events, key))
+    expiredKeys.forEach(key => publishDelete(ctx, key))
     return items
   })
 }
 
 function entriesWithContext<KeyType extends IDBValidKey, ValueType = any>(
-  store: UseStore,
-  events: MediatorProps,
+  ctx: DbContext,
 ): Promise<[KeyType, ValueType][]> {
-  return store('readwrite', async (objectStore) => {
+  return ctx.store('readwrite', async (objectStore) => {
     const expiredKeys: IDBValidKey[] = []
 
     if (objectStore.getAll && objectStore.getAllKeys) {
@@ -562,7 +598,7 @@ function entriesWithContext<KeyType extends IDBValidKey, ValueType = any>(
       }
 
       await promisifyRequest(objectStore.transaction)
-      expiredKeys.forEach(key => publishDelete(events, key))
+      expiredKeys.forEach(key => publishDelete(ctx, key))
       return items
     }
 
@@ -578,10 +614,35 @@ function entriesWithContext<KeyType extends IDBValidKey, ValueType = any>(
       }
     })
     await promisifyRequest(objectStore.transaction)
-    expiredKeys.forEach(key => publishDelete(events, key))
+    expiredKeys.forEach(key => publishDelete(ctx, key))
     return items
   })
 }
+
+async function handleRemoteDbChange(message: DbBroadcastMessage) {
+  const cacheKey = buildDbKey(message.dbName, message.storeName)
+  let ctx = dbContextRegistry.get(cacheKey)
+  if (!ctx) {
+    getDb(message.dbName, message.storeName)
+    ctx = dbContextRegistry.get(cacheKey)
+  }
+  if (!ctx)
+    return
+
+  if (message.action === 'del') {
+    publishDelete(ctx, message.key, { broadcast: false })
+    return
+  }
+
+  const value = await readStoredValue(message.key, ctx)
+  if (value === undefined)
+    publishDelete(ctx, message.key, { broadcast: false })
+  else
+    publishAfterWrite(ctx, message.key, value, { broadcast: false })
+}
+
+if (typeof window !== 'undefined')
+  initDbBroadcast(handleRemoteDbChange)
 
 /**
  * Get a value by its key.
