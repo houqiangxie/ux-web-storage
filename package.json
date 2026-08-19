@@ -12,8 +12,12 @@
   "keywords": [
     "localStorage",
     "sessionStorage",
+    "cookie",
     "storage",
     "indexdb",
+    "opfs",
+    "cache",
+    "cache-storage",
     "proxy"
   ],
   "main": "dist/index.cjs",

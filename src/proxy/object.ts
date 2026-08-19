@@ -1,18 +1,28 @@
-import { scheduleNestedWrite } from '@/cache'
-import { activeEffect, enableTracking, pauseTracking, proxyMap } from '@/shared'
-import { hasChanged, hasOwn, isArray, isIntegerKey } from '@/utils'
+import { scheduleNestedWrite, setCachedDecode } from '@/cache'
+import { activeEffect, enableTracking, getPrefix, pauseTracking, proxyMap } from '@/shared'
+import { hasChanged, hasOwn, isArray, isIntegerKey, isObject } from '@/utils'
 import { emit } from '@/extends/watch'
+import { encode } from '@/proxy/transform'
+import type { ActiveEffect } from '@/types'
+
+/** Binds each nested object/array proxy to the storage key that owns it. */
+const objectEffectMap = new WeakMap<object, ActiveEffect>()
+
+function getObjectEffect(obj: object): ActiveEffect {
+  return objectEffectMap.get(obj) || activeEffect
+}
 
 function selfEmit(
   obj: object,
   key: string,
   ...args: any[]
 ) {
-  let actualKey = `${activeEffect.key}.${key}`
+  const effect = getObjectEffect(obj)
+  let actualKey = `${effect.key}.${key}`
   if (isArray(obj) && isIntegerKey(key))
-    actualKey = `${activeEffect.key}[${key}]`
+    actualKey = `${effect.key}[${key}]`
 
-  emit(activeEffect.storage, actualKey, ...args)
+  emit(effect.storage, actualKey, ...args)
 }
 
 let lengthAltering = false
@@ -23,13 +33,16 @@ function createInstrumentations() {
   (['push', 'pop', 'shift', 'unshift', 'splice'] as const).forEach((key) => {
     instrumentations[key] = function (this: unknown[], ...args: unknown[]) {
       lengthAltering = true
-      const oldLength: number = this.length
-      const res = (proxyMap.get(this) as any)[key].apply(this, args)
-      if (this.length > oldLength)
-        selfEmit(this, 'length', this.length, oldLength)
-
-      lengthAltering = false
-      return res
+      try {
+        const oldLength: number = this.length
+        const res = (proxyMap.get(this) as any)[key].apply(this, args)
+        if (this.length > oldLength)
+          selfEmit(this, 'length', this.length, oldLength)
+        return res
+      }
+      finally {
+        lengthAltering = false
+      }
     }
   })
 
@@ -50,22 +63,38 @@ function get(
 
 function flushStorageValue(
   value: object,
+  effect: ActiveEffect,
 ) {
   pauseTracking()
-  const date = activeEffect.proxy.getExpires(activeEffect.key)
-  if (date)
-    activeEffect.proxy.setExpires(activeEffect.key, value, date)
-  else
-    activeEffect.proxy[activeEffect.key] = value
+  try {
+    const { storage, key, proxy } = effect
+    const options = typeof proxy.getOptions === 'function'
+      ? proxy.getOptions(key)
+      : undefined
 
-  enableTracking()
+    // Preserve absolute expires / disposable; do not go through setExpires
+    // (wrong arity) or setItem (would treat expires as relative TTL again).
+    if (isObject(options) && Object.keys(options).length > 0) {
+      const raw = encode(value, options)
+      const storageKey = `${getPrefix()}${key}`
+      ;(storage as Record<string, any>)[storageKey] = raw
+      setCachedDecode(storage, key, raw, value)
+    }
+    else {
+      proxy[key] = value
+    }
+  }
+  finally {
+    enableTracking()
+  }
 }
 
 function setStorageValue(
   value: object,
+  effect: ActiveEffect,
 ) {
-  const { storage, key } = activeEffect
-  scheduleNestedWrite(storage, key, () => flushStorageValue(value))
+  const { storage, key } = effect
+  scheduleNestedWrite(storage, key, () => flushStorageValue(value, effect))
 }
 
 function set(
@@ -92,7 +121,7 @@ function set(
     if (isArray(target) && arrayLength !== undefined && Number(key) >= arrayLength)
       selfEmit(target, 'length', target.length, arrayLength)
 
-    setStorageValue(target)
+    setStorageValue(target, getObjectEffect(target))
   }
 
   return result
@@ -108,7 +137,7 @@ function deleteProperty(
   if (result && hadKey) {
     selfEmit(target, key, undefined, oldValue)
 
-    setStorageValue(target)
+    setStorageValue(target, getObjectEffect(target))
   }
   return result
 }
@@ -116,6 +145,12 @@ function deleteProperty(
 export function createProxyObject(
   target: object,
 ) {
+  const effect: ActiveEffect = {
+    storage: activeEffect.storage,
+    key: activeEffect.key,
+    proxy: activeEffect.proxy,
+  }
+
   const proxy = new Proxy(target, {
     get,
     set,
@@ -123,5 +158,7 @@ export function createProxyObject(
   })
 
   proxyMap.set(proxy, target)
+  objectEffectMap.set(proxy, effect)
+  objectEffectMap.set(target, effect)
   return proxy
 }

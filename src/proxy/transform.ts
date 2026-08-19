@@ -64,6 +64,7 @@ const StorageSerializers: Record<RawType, Serializer<any>> = {
 export function decode(
   data: string,
   deleteFunc?: Function,
+  options?: { purgeDisposable?: boolean },
 ): any {
   let originalData: string | TargetObject = data
   try {
@@ -82,7 +83,8 @@ export function decode(
       return undefined
     }
 
-    if (disposable && deleteFunc) {
+    // Storage-event / snapshot reads should not consume disposable values.
+    if (disposable && deleteFunc && options?.purgeDisposable !== false) {
       // remove after returning data
       deleteFunc()
     }
@@ -112,4 +114,27 @@ export function encode(
   }
 
   return JSON.stringify(targetObject)
+}
+
+export function serializeValue(data: any): { type: RawType; value: any } {
+  const rawType = getRawType(data)
+  const serializer = StorageSerializers[rawType]
+  if (!serializer)
+    throw new Error(`can't set "${rawType}" property.`)
+
+  return {
+    type: rawType,
+    value: serializer.write(data),
+  }
+}
+
+export function deserializeValue(type: string, value: any): any {
+  if (type === 'Object' || type === 'Array')
+    return value
+
+  const serializer = StorageSerializers[type as RawType]
+  if (!serializer)
+    return value
+
+  return serializer.read(value)
 }

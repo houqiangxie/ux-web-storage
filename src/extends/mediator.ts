@@ -6,7 +6,7 @@ export interface MediatorProps {
   unsubscribe?: (topic: string, callback?: (...args: unknown[]) => void) => void
 }
 
-const mediator = (function () {
+function createMediatorInstance() {
   const topics: Record<string, { callback: (...args: unknown[]) => void; uuid: number }[]> = {}
   let uuid = 0
 
@@ -35,15 +35,19 @@ const mediator = (function () {
     if (topics[topic])
       topics[topic].forEach(item => item.callback(...args))
   }
-  return {
-    install(obj: MediatorProps) {
-      obj.uuid = uuid
-      obj.publish = publish
-      obj.subscribe = subscribe
-      obj.unsubscribe = unsubscribe
-      return obj
-    },
-  }
-})()
+
+  return { subscribe, unsubscribe, publish, getUuid: () => uuid }
+}
+
+const mediator = {
+  install(obj: MediatorProps) {
+    const instance = createMediatorInstance()
+    obj.uuid = instance.getUuid()
+    obj.publish = instance.publish
+    obj.subscribe = instance.subscribe
+    obj.unsubscribe = instance.unsubscribe
+    return obj
+  },
+}
 
 export default mediator

@@ -268,7 +268,7 @@ function createDbContext(ctx: DbContext): DbInstance {
     del: key => delWithContext(key, ctx),
     delMany: keys => delManyWithContext(keys, ctx),
     clear: () => clearWithContext(ctx),
-    keys: () => keysWithContext(ctx.store),
+    keys: () => keysWithContext(ctx),
     values: () => valuesWithContext(ctx),
     entries: () => entriesWithContext(ctx),
     on: (key, callback = () => {}) => ctx.events.subscribe?.(key, callback),
@@ -278,13 +278,14 @@ function createDbContext(ctx: DbContext): DbInstance {
 
 function parseStoredRecord(record: StoredRecord | undefined) {
   if (!record)
-    return { value: null as any, expired: false }
+    return { exists: false as const, value: undefined as any, expired: false }
 
-  const { expire = null, value = null } = record
-  if (!expire || expire >= Date.now())
-    return { value, expired: false }
+  const expire = record.expire ?? null
+  const value = record.value
+  if (expire != null && expire < Date.now())
+    return { exists: true as const, value: undefined as any, expired: true }
 
-  return { value: null, expired: true }
+  return { exists: true as const, value, expired: false }
 }
 
 function wrapStoredValue(
@@ -296,7 +297,7 @@ function wrapStoredValue(
 
   if (expire !== undefined)
     expireAt = expire > 0 ? expire + Date.now() : null
-  else if (previousRecord?.expire)
+  else if (previousRecord?.expire != null && previousRecord.expire > Date.now())
     expireAt = previousRecord.expire
 
   return { expire: expireAt, value: data }
@@ -315,6 +316,9 @@ async function resolveRecord(
   if (parsed.expired)
     delWithContext(key, ctx).catch(() => {})
 
+  if (!parsed.exists || parsed.expired)
+    return undefined
+
   return parsed.value
 }
 
@@ -330,7 +334,7 @@ function publishAfterWrite(
   broadcastDbChange({
     dbName: ctx.dbName,
     storeName: ctx.storeName,
-    key: String(key),
+    key,
     action: 'set',
   })
 }
@@ -346,7 +350,7 @@ function publishDelete(
   broadcastDbChange({
     dbName: ctx.dbName,
     storeName: ctx.storeName,
-    key: String(key),
+    key,
     action: 'del',
   })
 }
@@ -358,9 +362,9 @@ async function readStoredValue(
   return ctx.store('readonly', async (objectStore) => {
     const record = await promisifyRequest(objectStore.get(key)) as StoredRecord | undefined
     const parsed = parseStoredRecord(record)
-    if (parsed.expired)
+    if (!parsed.exists || parsed.expired)
       return undefined
-    return parsed.value ?? undefined
+    return parsed.value
   })
 }
 
@@ -370,8 +374,7 @@ async function getWithContext<T = any>(
 ): Promise<T | undefined> {
   return ctx.store('readonly', async (objectStore) => {
     const record = await promisifyRequest(objectStore.get(key)) as StoredRecord | undefined
-    const value = await resolveRecord(key, record, ctx)
-    return value ?? undefined
+    return await resolveRecord(key, record, ctx) as T | undefined
   })
 }
 
@@ -416,7 +419,7 @@ function getManyWithContext<T = any>(
     Promise.all(
       keys.map(async (entryKey) => {
         const record = await promisifyRequest(objectStore.get(entryKey)) as StoredRecord | undefined
-        return resolveRecord(entryKey, record, ctx)
+        return await resolveRecord(entryKey, record, ctx) as T
       }),
     ),
   )
@@ -432,13 +435,21 @@ function updateWithContext<T = any>(
     'readwrite',
     objectStore =>
       new Promise((resolve, reject) => {
-        objectStore.get(key).onsuccess = function () {
+        const request = objectStore.get(key)
+        request.onerror = () => reject(request.error)
+        request.onsuccess = function () {
           try {
             const record = this.result as StoredRecord | undefined
             const parsed = parseStoredRecord(record)
-            const oldValue = parsed.value as T | undefined
+            if (parsed.expired)
+              objectStore.delete(key)
+
+            const oldValue = (!parsed.exists || parsed.expired)
+              ? undefined
+              : parsed.value as T | undefined
             const newValue = updater(oldValue)
-            objectStore.put(wrapStoredValue(newValue, expire, record), key)
+            const previousRecord = (!parsed.exists || parsed.expired) ? undefined : record
+            objectStore.put(wrapStoredValue(newValue, expire, previousRecord), key)
             resolve(promisifyRequest(objectStore.transaction).then(() => {
               publishAfterWrite(ctx, key, newValue)
             }))
@@ -525,8 +536,28 @@ function eachCursor(
   })
 }
 
-function keysWithContext<KeyType extends IDBValidKey>(store: UseStore): Promise<KeyType[]> {
-  return store('readonly', objectStore => collectStoreKeys<KeyType>(objectStore))
+function keysWithContext<KeyType extends IDBValidKey>(ctx: DbContext): Promise<KeyType[]> {
+  return ctx.store('readwrite', async (objectStore) => {
+    const storeKeys = await collectStoreKeys<KeyType>(objectStore)
+    const alive: KeyType[] = []
+    const expiredKeys: IDBValidKey[] = []
+
+    for (const key of storeKeys) {
+      const record = await promisifyRequest(objectStore.get(key)) as StoredRecord | undefined
+      const parsed = parseStoredRecord(record)
+      if (parsed.expired) {
+        objectStore.delete(key)
+        expiredKeys.push(key)
+      }
+      else if (parsed.exists) {
+        alive.push(key)
+      }
+    }
+
+    await promisifyRequest(objectStore.transaction)
+    expiredKeys.forEach(key => publishDelete(ctx, key))
+    return alive
+  })
 }
 
 function valuesWithContext<T = any>(ctx: DbContext): Promise<T[]> {
@@ -546,7 +577,7 @@ function valuesWithContext<T = any>(ctx: DbContext): Promise<T[]> {
           objectStore.delete(storeKeys[i])
           expiredKeys.push(storeKeys[i])
         }
-        else if (parsed.value !== null && parsed.value !== undefined) {
+        else if (parsed.exists) {
           valuesResult.push(parsed.value)
         }
       }
@@ -563,7 +594,7 @@ function valuesWithContext<T = any>(ctx: DbContext): Promise<T[]> {
         objectStore.delete(cursor.key)
         expiredKeys.push(cursor.key)
       }
-      else if (parsed.value !== null && parsed.value !== undefined) {
+      else if (parsed.exists) {
         items.push(parsed.value)
       }
     })
@@ -592,7 +623,7 @@ function entriesWithContext<KeyType extends IDBValidKey, ValueType = any>(
           objectStore.delete(storeKeys[i])
           expiredKeys.push(storeKeys[i])
         }
-        else if (parsed.value !== null && parsed.value !== undefined) {
+        else if (parsed.exists) {
           items.push([storeKeys[i], parsed.value])
         }
       }
@@ -609,7 +640,7 @@ function entriesWithContext<KeyType extends IDBValidKey, ValueType = any>(
         objectStore.delete(cursor.key)
         expiredKeys.push(cursor.key)
       }
-      else if (parsed.value !== null && parsed.value !== undefined) {
+      else if (parsed.exists) {
         items.push([cursor.key as KeyType, parsed.value])
       }
     })

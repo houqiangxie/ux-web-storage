@@ -6,7 +6,7 @@ export interface DbBroadcastMessage {
   tabId: string
   dbName: string
   storeName: string
-  key: string
+  key: IDBValidKey
   action: DbBroadcastAction
 }
 

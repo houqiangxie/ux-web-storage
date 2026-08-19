@@ -49,7 +49,17 @@ export function invalidateAllCache(target: object) {
   decodeCache.delete(target)
 }
 
-const nestedWriteKey = (storage: object, key: string) => `${storage as any}${key}`
+const storageIds = new WeakMap<object, number>()
+let nextStorageId = 0
+
+function nestedWriteKey(storage: object, key: string) {
+  let id = storageIds.get(storage)
+  if (id === undefined) {
+    id = ++nextStorageId
+    storageIds.set(storage, id)
+  }
+  return `${id}:${key}`
+}
 
 const pendingNestedWrites = new Map<string, () => void>()
 let nestedFlushScheduled = false

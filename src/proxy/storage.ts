@@ -163,11 +163,16 @@ function setItem(
   value: any,
   ...args: any[]
 ) {
-  args.forEach((arg) => {
-    if (arg.expires)
-      arg.expires += Date.now()
-  })
-  return baseSetter(target, property, value, encode(value, args.at(-2)), args.at(-1))
+  const receiver = args.at(-1)
+  const rawOptions = args.length > 1 ? args[0] : undefined
+  let options = rawOptions
+  if (isObject(rawOptions) && rawOptions.expires != null) {
+    options = {
+      ...rawOptions,
+      expires: +rawOptions.expires + Date.now(),
+    }
+  }
+  return baseSetter(target, property, value, encode(value, options), receiver)
 }
 
 function getOptions(
@@ -197,7 +202,7 @@ export function createProxyStorage(storage: StorageLike) {
   return proxy
 }
 
-export function purgeExpiredStorage(storage: Storage) {
+export function purgeExpiredStorage(storage: StorageLike) {
   const prefix = getPrefix()
   const keys: string[] = []
   for (let i = 0; i < storage.length; i++) {

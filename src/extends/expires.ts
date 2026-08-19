@@ -35,8 +35,8 @@ export function setExpires(
   const oldValue = transformJSON(target[key])
 
   const options = { expires: time }
-  if (isObject(oldValue))
-    Object.assign(options, oldValue?.options)
+  if (isObject(oldValue) && oldValue.options)
+    Object.assign(options, oldValue.options, { expires: time })
 
   target[key] = encode(value, options)
   return new Date(time)

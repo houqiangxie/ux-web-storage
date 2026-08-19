@@ -17,8 +17,8 @@ export function setDisposable(
   const oldValue = transformJSON(target[key])
 
   const options = { disposable: true }
-  if (isObject(oldValue))
-    Object.assign(options, oldValue?.options)
+  if (isObject(oldValue) && oldValue.options)
+    Object.assign(options, oldValue.options, { disposable: true })
 
   return target[key] = encode(value, options)
 }
